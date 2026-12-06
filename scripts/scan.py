@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 import imagehash
 
 try:
@@ -161,6 +161,21 @@ with ThreadPoolExecutor(8) as ex:
             print(f"PROGRESS {n} {len(files)}", flush=True)
         if n % 200 == 0:
             print(f"  {n}/{len(files)}", flush=True)
+
+# Pillow's truncated-image setting is process-wide. Enable it only after the pool has finished.
+ImageFile.LOAD_TRUNCATED_IMAGES = True
+for rec in recs:
+    if not rec.get("error", "").startswith("image file is truncated"):
+        continue
+    filename = f"{rec['id']}.jpg"
+    try:
+        with Image.open(rec["path"]) as image:
+            preview = square(ImageOps.exif_transpose(image))
+            preview.save(os.path.join(THUMBS, filename), quality=80)
+            preview.resize((72, 72)).save(os.path.join(MINI, filename), quality=72)
+            rec["preview_partial"] = True
+    except (OSError, ValueError):
+        continue
 
 save(os.path.join(DATA, "inventory.json"), recs)
 save(os.path.join(DATA, "source.json"), {"source": src, "limit": args.limit})

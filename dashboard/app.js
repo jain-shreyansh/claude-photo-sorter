@@ -716,7 +716,7 @@ function browseGrid(all, browseOnly = false) {
     const from = shown;
     all.slice(from, from + 120).forEach((it, k) => grid.append(el("button", { onclick: () => lightbox(all, from + k, browseOnly), "aria-label": it.name },
       el("img", { src: it.src, alt: "", loading: "lazy" }),
-      it.error ? el("span", { class: "vid" }, "Unreadable") :
+      it.error ? el("span", { class: "vid" }, it.preview_partial ? "Partial preview" : "Unreadable") :
         it.kind === "video" ? el("span", { class: "vid" }, "▶ " + (it.duration ? Math.round(it.duration) + "s" : "video")) : null)));
     shown += 120;
     if (shown < all.length) grid.append(el("button", { class: "mx-btn more", onclick: more }, `Show ${fmt(Math.min(120, all.length - shown))} more`));
@@ -787,8 +787,8 @@ function openFolder(c) {
 let lbKeys = () => {};
 function lightbox(list, i, browseOnly = false) {
   const it = list[i];
-  const full = DEMO ? it.src : `/api/file/${it.id}`;
-  const media = it.error ? el("p", {}, "This file could not be previewed.") :
+  const full = DEMO || it.preview_partial ? it.src : `/api/file/${it.id}`;
+  const media = it.error && !it.preview_partial ? el("p", {}, "This file could not be previewed.") :
     it.kind === "video" && !DEMO ? el("video", { src: full, controls: true, autoplay: true, playsinline: true, poster: it.src }) : el("img", { src: full, alt: it.name });
   const move = browseOnly ? null : el("select", { class: "mx-select", "aria-label": "Move to folder", onchange: async e => {
     const key = e.target.value;
@@ -801,6 +801,7 @@ function lightbox(list, i, browseOnly = false) {
     el("div", { class: "media" }, media),
     el("div", { class: "bar" },
       el("b", {}, it.name), el("small", {}, `${size(it.bytes)}${it.taken ? " · " + new Date(it.taken * 1000).toLocaleDateString() : ""} · ${i + 1} of ${fmt(list.length)}`),
+      it.preview_partial ? el("small", {}, "Partial preview from a damaged original") : null,
       el("span", { class: "spacer" }),
       browseOnly ? null : el("small", {}, "Move to"), move,
       DEMO ? null : el("button", { class: "mx-btn small", onclick: () => api("/api/open", { id: it.id }) }, icon("reveal"), "Show original")),

@@ -89,6 +89,7 @@ def build(root, inventory, annotations, zone, plan_moves=False):
             "width": item.get("w"), "height": item.get("h"), "duration_seconds": item.get("duration"),
             "preview": f"thumbs/{item['id']}.jpg",
             "preview_error": item.get("error"),
+            "preview_partial": item.get("preview_partial", False),
         })
         if not plan_moves or relative == target:
             continue
