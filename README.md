@@ -97,3 +97,7 @@ Every step is also a script in `scripts/` (`scan.py`, `dupes.py`, `label_claude.
 ## License
 
 MIT
+
+## Local event workflow and media index
+
+Use the [Codex workflow](docs/local-events.md) to browse organized photos, review verified duplicate copies, plan date and event folders in place, and export a media index for reels.

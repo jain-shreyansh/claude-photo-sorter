@@ -626,19 +626,155 @@ function openFolders() {
         el("button", { class: "mx-btn solid", onclick: saveIt }, "Save folders")))));
 }
 
-function openFolder(c) {
-  const all = items.filter(i => c.key === "_dupes" ? i.dupe : !i.dupe && i.cat === c.key);
+async function openDuplicateReview(message = "") {
+  let review;
+  try { review = await api("/api/duplicate-review"); } catch { return; }
+  const selection = new Set();
+  const picked = el("span", { role: "status", "aria-live": "polite" });
+  const feedback = el("p", { class: "dupe-note", role: "status" }, message);
+  const unlock = el("input", { type: "checkbox", onchange: () => {
+    selection.clear();
+    list.querySelectorAll("input[data-eligible]").forEach(box => {
+      box.disabled = !unlock.checked;
+      box.checked = false;
+    });
+    updateSelection();
+  } });
+  const remove = el("button", { class: "mx-btn dupe-trash", disabled: true, onclick: async () => {
+    const ids = [...selection];
+    if (!unlock.checked || !ids.length) return;
+    const confirmation = prompt("Move " + ids.length + " extra originals to macOS Trash? Type TRASH EXTRA COPIES to confirm.");
+    if (confirmation !== "TRASH EXTRA COPIES") return;
+    unlock.disabled = true;
+    remove.disabled = true;
+    list.querySelectorAll("input").forEach(box => { box.disabled = true; });
+    feedback.textContent = "Rechecking file contents before moving each copy…";
+    try {
+      const response = await fetch("/api/duplicate-trash", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Review-Token": review.token },
+        body: JSON.stringify({ ids, version: review.version, confirm: confirmation })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "The request failed.");
+      const moved = new Set(result.moved);
+      items = items.filter(item => !moved.has(item.id));
+      if (mode === "done") { fillStatic(); showDone(false); }
+      const failures = result.failed.map(f => f.name + " — " + f.error).join(" ");
+      await openDuplicateReview("Moved " + moved.size + " to Trash. " + failures);
+    } catch (error) {
+      feedback.textContent = error.message;
+      unlock.disabled = false;
+      list.querySelectorAll("input[data-eligible]").forEach(box => { box.disabled = false; });
+      updateSelection();
+    }
+  } }, icon("trash"), "Move selected to Trash");
+  function updateSelection() {
+    picked.textContent = selection.size ? selection.size + " selected" : "Select extra copies";
+    remove.disabled = !unlock.checked || !selection.size || selection.size > 100;
+    if (selection.size > 100) picked.textContent += " · select up to 100 at a time";
+  }
+  const list = el("div", { class: "dupe-review-list" });
+  for (const r of review.rows) {
+    const eligible = r.exact && review.trash_supported;
+    const checkbox = el("input", { type: "checkbox", disabled: true,
+      "data-eligible": eligible, "aria-label": "Select extra copy " + r.path, onchange: e => {
+        if (e.target.checked) selection.add(r.id);
+        else selection.delete(r.id);
+        updateSelection();
+      }
+    });
+    const side = (label, id, path) => el("div", { class: "dupe-side" },
+      el("button", { class: "dupe-thumb", onclick: () => api("/api/open", { id }).catch(() => {}),
+        "aria-label": "Reveal " + label + " in Finder" }, el("img", { src: BASE + "thumbs/" + id + ".jpg", loading: "lazy", alt: "" })),
+      el("div", {}, el("strong", {}, label), el("small", {}, path)));
+    list.append(el("article", { class: "dupe-review-row" },
+      el("div", { class: "dupe-check" }, checkbox, el("span", {}, r.exact ? size(r.bytes) : "Similar only")),
+      side("Keep", r.keep_id, r.keep_path), side("Extra copy", r.id, r.path)));
+  }
+  updateSelection();
+  const empty = review.source ? "No duplicate candidates in this analysis." : "Scan a folder and run duplicate analysis first.";
+  overlay(el("div", { class: "fb-scrim", onclick: e => e.target === e.currentTarget && closeAll() },
+    el("div", { class: "fb-dialog wide", role: "dialog", "aria-label": "Review duplicates" },
+      el("div", { class: "fb-head" }, el("h2", {}, "Review duplicates",
+        el("span", { class: "mx-count" }, fmt(review.rows.length))),
+        el("button", { class: "mx-icon", onclick: closeAll, "aria-label": "Close" }, icon("x"))),
+      el("p", { class: "dupe-note" }, review.source || ""),
+      review.rows.length ? list : el("p", { class: "dupe-note" }, empty),
+      review.rows.length ? el("p", { class: "dupe-note" },
+        "Only byte-identical extra copies can be selected. Click a preview to reveal the file in Finder.") : null,
+      feedback,
+      review.rows.some(r => r.exact) && review.trash_supported ? el("div", { class: "fb-foot" },
+        el("label", {}, unlock, " Enable Trash for this review"), picked, el("span", { class: "spacer" }), remove) : null)));
+}
+
+function browseGrid(all, browseOnly = false) {
   const grid = el("div", { class: "browse" });
   let shown = 0;
   const more = () => {
     grid.querySelector(".more")?.remove();
     const from = shown;
-    all.slice(from, from + 120).forEach((it, k) => grid.append(el("button", { onclick: () => lightbox(all, from + k), "aria-label": it.name },
-      el("img", { src: it.src, alt: "", loading: "lazy" }), it.kind === "video" ? el("span", { class: "vid" }, "▶ " + (it.duration ? Math.round(it.duration) + "s" : "video")) : null)));
+    all.slice(from, from + 120).forEach((it, k) => grid.append(el("button", { onclick: () => lightbox(all, from + k, browseOnly), "aria-label": it.name },
+      el("img", { src: it.src, alt: "", loading: "lazy" }),
+      it.error ? el("span", { class: "vid" }, "Unreadable") :
+        it.kind === "video" ? el("span", { class: "vid" }, "▶ " + (it.duration ? Math.round(it.duration) + "s" : "video")) : null)));
     shown += 120;
     if (shown < all.length) grid.append(el("button", { class: "mx-btn more", onclick: more }, `Show ${fmt(Math.min(120, all.length - shown))} more`));
   };
   more();
+  return grid;
+}
+
+async function openGallery() {
+  const [inventory, source] = await Promise.all(["inventory.json", "source.json"].map(getJSON));
+  const root = source?.source;
+  const prefix = root + "/";
+  const folders = new Map();
+  for (const file of inventory || []) {
+    if (!root || !file.path.startsWith(prefix)) continue;
+    const parts = file.path.slice(prefix.length).split("/");
+    parts.pop();
+    const folder = parts.join("/") || "Folder root";
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder).push({ ...file, src: BASE + "thumbs/" + file.id + ".jpg" });
+  }
+  const body = el("div", { class: "gallery-content" });
+  if (folders.size) {
+    const names = [...folders.keys()].sort((a, b) => a.localeCompare(b));
+    const title = el("h3");
+    const grid = el("div");
+    const nav = el("nav", { class: "gallery-events", "aria-label": "Photo folders" });
+    function show(folder) {
+      const files = folders.get(folder);
+      title.textContent = folder.split("/").pop() + " · " + fmt(files.length);
+      for (const button of nav.children) {
+        button.setAttribute("aria-pressed", String(button.dataset.folder === folder));
+      }
+      grid.replaceChildren(browseGrid(files, true));
+      body.scrollTop = 0;
+    }
+    for (const folder of names) {
+      const label = folder.split("/").pop();
+      nav.append(el("button", { class: "mx-btn small", "data-folder": folder, title: folder,
+        onclick: () => show(folder) }, label, " · " + fmt(folders.get(folder).length)));
+    }
+    body.append(nav, title, grid);
+    show(names[0]);
+  } else {
+    body.append(el("p", { class: "dupe-note" }, "Scan a photo folder to browse it here."));
+  }
+  overlay(el("div", { class: "fb-scrim", onclick: e => e.target === e.currentTarget && closeAll() },
+    el("div", { class: "fb-dialog wide photo-gallery", role: "dialog", "aria-label": "Browse photos" },
+      el("div", { class: "fb-head" }, el("h2", {}, "Browse photos"),
+        el("button", { class: "mx-icon", onclick: closeAll, "aria-label": "Close" }, icon("x"))),
+      el("p", { class: "dupe-note" }, root || ""),
+      body)));
+}
+
+function openFolder(c) {
+  if (c.key === "_dupes" && !DEMO) return openDuplicateReview();
+  const all = items.filter(i => c.key === "_dupes" ? i.dupe : !i.dupe && i.cat === c.key);
+  const grid = browseGrid(all);
   overlay(el("div", { class: "fb-scrim", onclick: e => e.target === e.currentTarget && closeAll() },
     el("div", { class: "fb-dialog wide", role: "dialog", "aria-label": c.label },
       el("div", { class: "fb-head" }, el("h2", {}, c.emoji || "📁", ` ${c.label}`, el("span", { class: "mx-count" }, fmt(all.length))),
@@ -649,11 +785,12 @@ function openFolder(c) {
 }
 
 let lbKeys = () => {};
-function lightbox(list, i) {
+function lightbox(list, i, browseOnly = false) {
   const it = list[i];
   const full = DEMO ? it.src : `/api/file/${it.id}`;
-  const media = it.kind === "video" && !DEMO ? el("video", { src: full, controls: true, autoplay: true, playsinline: true, poster: it.src }) : el("img", { src: full, alt: it.name });
-  const move = el("select", { class: "mx-select", "aria-label": "Move to folder", onchange: async e => {
+  const media = it.error ? el("p", {}, "This file could not be previewed.") :
+    it.kind === "video" && !DEMO ? el("video", { src: full, controls: true, autoplay: true, playsinline: true, poster: it.src }) : el("img", { src: full, alt: it.name });
+  const move = browseOnly ? null : el("select", { class: "mx-select", "aria-label": "Move to folder", onchange: async e => {
     const key = e.target.value;
     try { await api("/api/move", { id: it.id, key }); } catch (err) { return; }
     it.cat = key; it.dupe = false; dupeIds.delete(it.id);
@@ -665,16 +802,16 @@ function lightbox(list, i) {
     el("div", { class: "bar" },
       el("b", {}, it.name), el("small", {}, `${size(it.bytes)}${it.taken ? " · " + new Date(it.taken * 1000).toLocaleDateString() : ""} · ${i + 1} of ${fmt(list.length)}`),
       el("span", { class: "spacer" }),
-      el("small", {}, "Move to"), move,
+      browseOnly ? null : el("small", {}, "Move to"), move,
       DEMO ? null : el("button", { class: "mx-btn small", onclick: () => api("/api/open", { id: it.id }) }, icon("reveal"), "Show original")),
-    el("button", { class: "nav prev", "aria-label": "Previous", onclick: () => i > 0 && lightbox(list, i - 1) }, icon("left")),
-    el("button", { class: "nav next", "aria-label": "Next", onclick: () => i < list.length - 1 && lightbox(list, i + 1) }, icon("right")),
+    el("button", { class: "nav prev", "aria-label": "Previous", onclick: () => i > 0 && lightbox(list, i - 1, browseOnly) }, icon("left")),
+    el("button", { class: "nav next", "aria-label": "Next", onclick: () => i < list.length - 1 && lightbox(list, i + 1, browseOnly) }, icon("right")),
     el("button", { class: "mx-icon close", "aria-label": "Close", onclick: () => { box.remove(); document.removeEventListener("keydown", lbKeys); } }, icon("x")));
   document.querySelector(".lightbox")?.remove();
   document.removeEventListener("keydown", lbKeys);
   lbKeys = e => {
-    if (e.key === "ArrowLeft" && i > 0) lightbox(list, i - 1);
-    if (e.key === "ArrowRight" && i < list.length - 1) lightbox(list, i + 1);
+    if (e.key === "ArrowLeft" && i > 0) lightbox(list, i - 1, browseOnly);
+    if (e.key === "ArrowRight" && i < list.length - 1) lightbox(list, i + 1, browseOnly);
     if (e.key === "Escape") { box.remove(); document.removeEventListener("keydown", lbKeys); }
   };
   document.addEventListener("keydown", lbKeys);
@@ -721,11 +858,16 @@ async function init() {
     if (pick.source) await choose("dest", params.get("dest") || pick.source + " (sorted)");
   }
   if (params.has("auto") && mode === "done") setTimeout(replay, 1200);
+  if (params.has("gallery") && !DEMO) await openGallery();
 }
 $("go").onclick = sortWithClaude;
 $("btnNew").onclick = newSort;
 $("btnFolders").onclick = openFolders;
 $("btnOpen").onclick = () => api("/api/open", {}).catch(() => {});
+$("btnReview").hidden = DEMO;
+$("btnReview").onclick = () => openDuplicateReview();
+$("btnGallery").hidden = DEMO;
+$("btnGallery").onclick = openGallery;
 addEventListener("keydown", e => {
   if (e.target.matches("input, textarea, select") || $("overlay").children.length) return;
   if (e.code === "Space" && mode === "done") { e.preventDefault(); replay(); }

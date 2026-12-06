@@ -8,6 +8,7 @@ Listens on 127.0.0.1 only: nothing is reachable from other computers.
 """
 import glob, hashlib, io, json, mimetypes, os, random, re, shutil, subprocess, sys, threading, time, urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from duplicate_trash import REVIEW_TOKEN, review_duplicates, trash_selection
 
 sys.path.insert(0, os.path.dirname(__file__))
 from common import CATEGORIES, DATA, IMG, JEV_OUT, LABELS, ROOT, VID, WORK, load, save
@@ -18,6 +19,7 @@ PEEK = os.path.join(DASH, "peek")
 OVERRIDES = os.path.join(WORK, "overrides.json")
 SCRIPTS = os.path.join(ROOT, "scripts")
 PY = sys.executable
+MUTATIONS = threading.Lock()
 job = {"step": None, "running": False, "log": [], "code": None, "phase": None, "phases": [], "done": 0, "total": 0,
        "started": None, "phase_started": None, "timings": {}}
 
@@ -91,6 +93,11 @@ def stream(cmd):
 
 
 def start_job(step, phases, body):
+    with MUTATIONS:
+        start_job_locked(step, phases, body)
+
+
+def start_job_locked(step, phases, body):
     if job["running"]:
         raise RuntimeError("Something is already running. Wait for it to finish.")
     now = time.time()
@@ -259,6 +266,13 @@ class H(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/duplicate-review":
+            if not self.review_origin():
+                return self.send_json({"error": "Open the local dashboard to review duplicates."}, 403)
+            with MUTATIONS:
+                if job["running"]:
+                    return self.send_json({"error": "Wait for the current job to finish."}, 409)
+                return self.send_json(review_duplicates(DATA))
         if u.path == "/api/state":
             return self.send_json(state())
         if u.path == "/api/labels":
@@ -267,6 +281,10 @@ class H(SimpleHTTPRequestHandler):
         if m:
             return self.send_original(int(m.group(1)))
         return super().do_GET()
+
+    def review_origin(self):
+        host = self.headers.get("Host")
+        return host in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
 
     def send_original(self, i):
         inv = load(os.path.join(DATA, "inventory.json"), [])
@@ -323,6 +341,8 @@ class H(SimpleHTTPRequestHandler):
                 pass
 
     def do_POST(self):
+        if urllib.parse.urlparse(self.path).path == "/api/duplicate-trash":
+            return self.duplicate_trash()
         if self.headers.get("Origin") not in (None, f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"):
             return self.send_json({"error": "forbidden"}, 403)  # only this page may call the API
         n = int(self.headers.get("Content-Length", 0) or 0)
@@ -369,6 +389,24 @@ class H(SimpleHTTPRequestHandler):
         except Exception as e:
             return self.send_json({"error": str(e)}, 400)
         return self.send_json(state())
+
+    def duplicate_trash(self):
+        origin = f"http://{self.headers.get('Host')}"
+        if (not self.review_origin() or self.headers.get("Origin") != origin
+                or self.headers.get("Content-Type") != "application/json"
+                or self.headers.get("X-Review-Token") != REVIEW_TOKEN):
+            return self.send_json({"error": "Confirm the selection in the local dashboard."}, 403)
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            if not 0 < n <= 32768:
+                raise ValueError("Invalid request size.")
+            body = json.loads(self.rfile.read(n))
+            with MUTATIONS:
+                if job["running"]:
+                    raise ValueError("Wait for the current job to finish.")
+                return self.send_json(trash_selection(DATA, body))
+        except (TypeError, ValueError) as e:
+            return self.send_json({"error": str(e)}, 400)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ Read-only on your photos.
 """
 import argparse, hashlib, json, os, random, re, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
 
 from PIL import Image, ImageOps
 import imagehash
@@ -21,12 +23,13 @@ except ImportError:
 
 sys.path.insert(0, os.path.dirname(__file__))
 from common import DATA, IMG, THUMBS, VID, save
+from events import build, write_index
 
 ap = argparse.ArgumentParser()
 ap.add_argument("source")
 ap.add_argument("--limit", type=int, default=0, help="only scan a random sample of N files")
 args = ap.parse_args()
-src = os.path.expanduser(args.source)
+src = os.path.realpath(os.path.expanduser(args.source))
 if not os.path.isdir(src):
     sys.exit(f"Folder not found: {src}")
 
@@ -69,9 +72,10 @@ def square(im, size=256):
 
 def video_info(path, thumb):
     if not HAS_FFMPEG:
-        return 0, 0, 0.0
+        return 0, 0, 0.0, None
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                        "stream=width,height:stream_tags=rotate:format=duration", "-of", "json", path],
+                        "stream=width,height:stream_tags=rotate,creation_time:format=duration:format_tags=creation_time",
+                        "-of", "json", path],
                        capture_output=True, text=True)
     j = json.loads(r.stdout or "{}")
     s = (j.get("streams") or [{}])[0]
@@ -81,7 +85,24 @@ def video_info(path, thumb):
     dur = float(j.get("format", {}).get("duration", 0) or 0)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", "1" if dur > 2 else "0", "-i", path, "-frames:v", "1",
                     "-vf", "scale=256:256:force_original_aspect_ratio=increase,crop=256:256", thumb])
-    return w, h, dur
+    capture = j.get("format", {}).get("tags", {}).get("creation_time") or s.get("tags", {}).get("creation_time")
+    return w, h, dur, capture
+
+
+def photo_capture(image):
+    try:
+        exif = image.getexif()
+        details = exif.get_ifd(0x8769)
+    except (OSError, ValueError, TypeError, SyntaxError):
+        return None
+    for tag in (36867, 36868):  # DateTimeOriginal, DateTimeDigitized
+        value = details.get(tag) or exif.get(tag)
+        if isinstance(value, str):
+            try:
+                return datetime.strptime(value.strip(" \x00"), "%Y:%m:%d %H:%M:%S").isoformat()
+            except ValueError:
+                continue
+    return None
 
 
 def process(args):
@@ -93,12 +114,13 @@ def process(args):
     thumb = os.path.join(THUMBS, f"{i}.jpg")
     try:
         if kind == "video":
-            rec["w"], rec["h"], rec["duration"] = video_info(path, thumb)
+            rec["w"], rec["h"], rec["duration"], rec["capture"] = video_info(path, thumb)
             if not os.path.exists(thumb):  # no ffmpeg: grey placeholder so the dashboard still works
                 Image.new("RGB", (256, 256), (60, 60, 66)).save(thumb)
         else:
             with Image.open(path) as im:
                 rec["w"], rec["h"] = im.size
+                rec["capture"] = photo_capture(im)
                 im.draft("RGB", (512, 512))
                 square(ImageOps.exif_transpose(im)).save(thumb, quality=80)
         with Image.open(thumb) as t:
@@ -142,6 +164,8 @@ with ThreadPoolExecutor(8) as ex:
 
 save(os.path.join(DATA, "inventory.json"), recs)
 save(os.path.join(DATA, "source.json"), {"source": src, "limit": args.limit})
+media, _, _ = build(Path(src), recs, {}, None)
+print(f"Media index: {write_index(Path(src), media)}")
 bad = [r["name"] for r in recs if "error" in r]
 print(f"Done: {len(recs)} files ({sum(r['kind'] == 'video' for r in recs)} videos), "
       f"{sum(r['bytes'] for r in recs) / 1e9:.1f} GB" + (f", {len(bad)} unreadable: {bad[:5]}" if bad else ""))

@@ -4,7 +4,7 @@ This repo sorts a camera roll into folders, finds duplicates, and shows it all o
 
 ## Ground rules (never break these)
 
-1. **Never move, rename or delete the user's original photos.** The tool only reads them and makes sorted copies. If they want duplicates deleted, show them `duplicates.csv` and let them do it.
+1. **Keep originals untouched in the default sorting flow.** For explicitly requested in-place organization, duplicate Trash review, or a media index, follow [the local Codex workflow](docs/local-events.md). Check the user's exact source and approval before applying a move plan or sending a selected copy to Trash.
 2. **Ask before anything that costs money.** Jev (TypeSafe) is billed per file. Run `label_jev.py --estimate`, show the files and tokens, and wait for a yes.
 3. **Keep their photos private.** Never commit anything in `dashboard/data/`, `dashboard/peek/`, `work/` or `.env`.
 4. One question at a time, with numbered options they can answer with a number.
@@ -53,7 +53,7 @@ The open dashboard refreshes itself when these run.
 
 **Choosing folders.** Folders live in `categories.json` (`key`, `kind` photo or video, `label`, `emoji`, `rule`). The `rule` is what the model reads. Offer: 1) the standard folders, 2) folders you suggest after looking at `work/sample/` (a creator gets "Content analytics" and "Talking heads", a parent gets "Kids" and "School"), or 3) their own list. Keep at least one photo and one video folder, and make the last folder of each kind a catch-all.
 
-**Labelling yourself instead of `label_claude.py`.** Run `sheets.py`; each sheet in `work/sheets/` shows 30 previews tagged with ids. `VIDEO` tags need a video folder. Write `work/labels/<name>.json` as `{"id": "key"}` for every id. Use subagents for big libraries.
+**Labelling yourself instead of `label_claude.py`.** Run `sheets.py`; each sheet in `work/sheets/` shows 30 previews tagged with ids. `VIDEO` tags need a video folder. Write `work/labels/<name>.json` as `{"id": "key"}` for every id. Use small batches of relevant previews. For date and event organization, use the local workflow linked above.
 
 ## If something breaks
 
